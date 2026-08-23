@@ -1,0 +1,1347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta
+        name="viewport"
+        content="width=device-width,
+                 initial-scale=1.0,
+                 maximum-scale=1.0,
+                 user-scalable=no"
+    >
+    <title>OtterWatch</title>
+    <style>
+        /* =====================================================
+           GLOBAL
+        ===================================================== */
+        * {
+            box-sizing: border-box;
+        }
+        html,
+        body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #061116;
+            color: #ecf7f8;
+            font-family:
+                "Segoe UI",
+                Arial,
+                sans-serif;
+        }
+        button,
+        select,
+        input {
+            font-family: inherit;
+        }
+
+        /* =====================================================
+           VIDEO
+        ===================================================== */
+        .app {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            background: #000;
+            overflow: hidden;
+        }
+        .video-container {
+            position: absolute;
+            inset: 0;
+            background: #000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        iframe {
+            width: 100%;
+            height: 100%;
+            border: 0;
+        }
+
+        /* =====================================================
+           TOP BAR
+        ===================================================== */
+        .top-bar {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 74px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 18px;
+            background:
+                linear-gradient(
+                    to bottom,
+                    rgba(0, 0, 0, 0.80),
+                    rgba(0, 0, 0, 0)
+                );
+            z-index: 10;
+            pointer-events: none;
+        }
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            pointer-events: auto;
+        }
+        .brand-name {
+            font-size: 22px;
+            font-weight: 700;
+            letter-spacing: 3px;
+        }
+        .status-light {
+            width: 11px;
+            height: 11px;
+            border-radius: 50%;
+            background: #50e3a4;
+            box-shadow:
+                0 0 10px
+                rgba(80, 227, 164, 0.8);
+        }
+        .menu-button {
+            pointer-events: auto;
+            width: 58px;
+            height: 58px;
+            border: 1px solid
+                rgba(255, 255, 255, 0.25);
+            border-radius: 14px;
+            background:
+                rgba(8, 24, 30, 0.90);
+            color: white;
+            cursor: pointer;
+            font-size: 25px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition:
+                background 0.15s,
+                transform 0.15s;
+        }
+        .menu-button:active {
+            transform: scale(0.94);
+        }
+        .menu-button:hover {
+            background:
+                rgba(20, 50, 59, 0.95);
+        }
+
+        /* =====================================================
+           MAIN HUD
+        ===================================================== */
+        .hud {
+            position: absolute;
+            left: 18px;
+            bottom: 18px;
+            z-index: 10;
+            pointer-events: none;
+            max-width: min(
+                760px,
+                calc(100vw - 36px)
+            );
+        }
+        .hud-card {
+            display: flex;
+            align-items: center;
+            gap: 18px;
+            padding: 16px 20px;
+            border-radius: 14px;
+            background:
+                rgba(6, 18, 23, 0.88);
+            border:
+                1px solid
+                rgba(120, 180, 190, 0.22);
+            backdrop-filter: blur(10px);
+            box-shadow:
+                0 8px 30px
+                rgba(0, 0, 0, 0.35);
+        }
+        .hud-main {
+            min-width: 170px;
+        }
+        .hud-label {
+            font-size: 11px;
+            color: #8ba6ad;
+            text-transform: uppercase;
+            letter-spacing: 1.4px;
+        }
+        .hud-feed {
+            margin-top: 3px;
+            font-size: 20px;
+            font-weight: 600;
+            color: #7bdff2;
+        }
+        .hud-divider {
+            width: 1px;
+            height: 40px;
+            background:
+                rgba(255, 255, 255, 0.16);
+        }
+        .hud-status {
+            font-size: 15px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+        .hud-stats {
+            display: flex;
+            gap: 18px;
+        }
+        .hud-stat-value {
+            margin-top: 2px;
+            font-size: 17px;
+            font-weight: 600;
+        }
+        .detected {
+            color: #50e3a4;
+        }
+        .not-detected {
+            color: #b2c2c5;
+        }
+
+        /* =====================================================
+           MENU OVERLAY
+        ===================================================== */
+        .menu-overlay {
+            position: absolute;
+            inset: 0;
+            z-index: 20;
+            background:
+                rgba(0, 0, 0, 0.42);
+            opacity: 0;
+            pointer-events: none;
+            transition:
+                opacity 0.25s ease;
+        }
+        .menu-overlay.open {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        /* =====================================================
+           SIDE MENU
+        ===================================================== */
+        .side-menu {
+            position: absolute;
+            top: 0;
+            right: 0;
+            width: min(
+                440px,
+                92vw
+            );
+            height: 100%;
+            background:
+                rgba(7, 22, 28, 0.98);
+            border-left:
+                1px solid
+                #25414a;
+            box-shadow:
+                -15px 0 45px
+                rgba(0, 0, 0, 0.45);
+            transform:
+                translateX(100%);
+            transition:
+                transform 0.28s
+                cubic-bezier(
+                    0.22,
+                    1,
+                    0.36,
+                    1
+                );
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+        }
+        .menu-overlay.open .side-menu {
+            transform: translateX(0);
+        }
+
+        /* =====================================================
+           MENU HEADER
+        ===================================================== */
+        .menu-header {
+            min-height: 82px;
+            padding: 18px 20px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom:
+                1px solid
+                #1b353d;
+        }
+        .menu-title {
+            font-size: 18px;
+            font-weight: 700;
+            letter-spacing: 2px;
+        }
+        .close-button {
+            width: 52px;
+            height: 52px;
+            border: 0;
+            border-radius: 12px;
+            background:
+                #102930;
+            color: white;
+            font-size: 25px;
+            cursor: pointer;
+        }
+        .close-button:active {
+            transform: scale(0.94);
+        }
+
+        /* =====================================================
+           MENU SECTIONS
+        ===================================================== */
+        .menu-section {
+            padding: 20px;
+            border-bottom:
+                1px solid
+                #183239;
+        }
+        .section-title {
+            margin-bottom: 14px;
+            color: #78959d;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1.7px;
+        }
+
+        /* =====================================================
+           AUTO DETECTION
+        ===================================================== */
+        .auto-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+        }
+        .auto-description {
+            flex: 1;
+        }
+        .auto-name {
+            font-size: 17px;
+            font-weight: 600;
+        }
+        .auto-description-text {
+            margin-top: 5px;
+            font-size: 13px;
+            line-height: 1.4;
+            color: #819ba2;
+        }
+        .large-toggle {
+            position: relative;
+            flex: 0 0 auto;
+            width: 72px;
+            height: 40px;
+        }
+        .large-toggle input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+        .large-slider {
+            position: absolute;
+            inset: 0;
+            border-radius: 999px;
+            background: #29434b;
+            cursor: pointer;
+            transition:
+                background 0.2s;
+        }
+        .large-slider::before {
+            content: "";
+            position: absolute;
+            width: 32px;
+            height: 32px;
+            left: 4px;
+            top: 4px;
+            border-radius: 50%;
+            background: #dcebed;
+            transition:
+                transform 0.2s;
+        }
+        .large-toggle input:checked
+        + .large-slider {
+            background: #248c72;
+        }
+        .large-toggle input:checked
+        + .large-slider::before {
+            transform:
+                translateX(32px);
+        }
+
+        /* =====================================================
+           FEED BUTTONS
+        ===================================================== */
+        .feed-list {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .feed-button {
+            width: 100%;
+            min-height: 72px;
+            padding: 12px 16px;
+            border:
+                1px solid
+                #25434b;
+            border-radius: 12px;
+            background:
+                #0c2229;
+            color: #e5f1f3;
+            cursor: pointer;
+            text-align: left;
+            display: grid;
+            grid-template-columns:
+                1fr auto;
+            align-items: center;
+            transition:
+                background 0.15s,
+                border-color 0.15s,
+                transform 0.1s;
+        }
+        .feed-button:hover {
+            background:
+                #112e36;
+        }
+        .feed-button:active {
+            transform:
+                scale(0.98);
+        }
+        .feed-button.selected {
+            border-color:
+                #53b9cc;
+            background:
+                #12313a;
+            box-shadow:
+                0 0 0 1px
+                rgba(83, 185, 204, 0.12);
+        }
+        .feed-button-name {
+            font-size: 16px;
+            font-weight: 600;
+        }
+        .feed-button-subtitle {
+            margin-top: 4px;
+            color: #829ba2;
+            font-size: 12px;
+        }
+        .feed-button-status {
+            text-align: right;
+            font-size: 13px;
+        }
+        .feed-button-confidence {
+            margin-top: 4px;
+            color: #9ab1b6;
+            font-size: 12px;
+        }
+
+        /* =====================================================
+           MONITOR
+        ===================================================== */
+        .monitor-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 0;
+            border-bottom:
+                1px solid
+                #17333a;
+        }
+        .monitor-item:last-child {
+            border-bottom: 0;
+        }
+        .monitor-name {
+            font-size: 14px;
+        }
+        .monitor-info {
+            text-align: right;
+            color: #8aa3a9;
+            font-size: 12px;
+        }
+
+        /* =====================================================
+           FULLSCREEN HINT
+        ===================================================== */
+        .fullscreen-button {
+            width: 100%;
+            min-height: 58px;
+            margin-top: 4px;
+            border:
+                1px solid
+                #2c4b54;
+            border-radius: 11px;
+            background:
+                #0d272f;
+            color: #e7f4f5;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .fullscreen-button:active {
+            transform:
+                scale(0.98);
+        }
+
+        /* =====================================================
+           MOBILE / WALL DISPLAY
+        ===================================================== */
+        @media (max-width: 700px) {
+            .brand-name {
+                font-size: 18px;
+            }
+            .hud-card {
+                padding: 13px 15px;
+                gap: 12px;
+            }
+            .hud-feed {
+                font-size: 16px;
+            }
+            .hud-divider {
+                height: 35px;
+            }
+            .hud-stats {
+                gap: 10px;
+            }
+            .hud-stat-value {
+                font-size: 15px;
+            }
+        }
+
+        /* =====================================================
+           VERY SMALL DISPLAY
+        ===================================================== */
+        @media (max-width: 500px) {
+            .hud-card {
+                display: block;
+            }
+            .hud-divider {
+                display: none;
+            }
+            .hud-stats {
+                margin-top: 8px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+<div class="app">
+
+    <!-- =====================================================
+         VIDEO
+    ====================================================== -->
+    <div class="video-container">
+        <iframe
+            id="youtube-player"
+            src=""
+            allow="autoplay; encrypted-media"
+            allowfullscreen
+        ></iframe>
+    </div>
+
+    <!-- =====================================================
+         TOP BAR
+    ====================================================== -->
+    <div class="top-bar">
+        <div class="brand">
+            <div class="status-light"></div>
+            <div class="brand-name">
+                OTTERWATCH
+            </div>
+        </div>
+
+        <button
+            class="menu-button"
+            onclick="openMenu()"
+            aria-label="Open menu"
+        >
+            ☰
+        </button>
+    </div>
+
+    <!-- =====================================================
+         BOTTOM HUD
+    ====================================================== -->
+    <div class="hud">
+        <div class="hud-card">
+
+            <div class="hud-main">
+                <div class="hud-label">
+                    CURRENT FEED
+                </div>
+                <div
+                    id="feed-name"
+                    class="hud-feed"
+                >
+                    —
+                </div>
+            </div>
+
+            <div class="hud-divider"></div>
+
+            <div>
+                <div class="hud-label">
+                    STATUS
+                </div>
+                <div
+                    id="detection-status"
+                    class="hud-status"
+                >
+                    STARTING
+                </div>
+            </div>
+
+            <div class="hud-divider"></div>
+
+            <div class="hud-stats">
+
+                <div>
+                    <div class="hud-label">
+                        OTTERS
+                    </div>
+                    <div
+                        id="otter-count"
+                        class="hud-stat-value"
+                    >
+                        —
+                    </div>
+                </div>
+
+                <div>
+                    <div class="hud-label">
+                        CONF
+                    </div>
+                    <div
+                        id="confidence"
+                        class="hud-stat-value"
+                    >
+                        —
+                    </div>
+                </div>
+
+                <div>
+                    <div class="hud-label">
+                        NEXT
+                    </div>
+                    <div
+                        id="next-scan"
+                        class="hud-stat-value"
+                    >
+                        —
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <!-- =====================================================
+         MENU
+    ====================================================== -->
+    <div
+        id="menu-overlay"
+        class="menu-overlay"
+        onclick="handleOverlayClick(event)"
+    >
+        <aside class="side-menu">
+
+            <!-- HEADER -->
+            <div class="menu-header">
+                <div class="menu-title">
+                    OTTERWATCH
+                </div>
+                <button
+                    class="close-button"
+                    onclick="closeMenu()"
+                    aria-label="Close menu"
+                >
+                    ×
+                </button>
+            </div>
+
+            <!-- AUTO DETECTION -->
+            <div class="menu-section">
+                <div class="section-title">
+                    Detection
+                </div>
+
+                <div class="auto-row">
+                    <div class="auto-description">
+                        <div class="auto-name">
+                            Auto Detection
+                        </div>
+                        <div class="auto-description-text">
+                            Automatically switch to
+                            the feed with the best
+                            otter detection.
+                        </div>
+                    </div>
+
+                    <label class="large-toggle">
+                        <input
+                            id="auto-detection"
+                            type="checkbox"
+                            onchange="
+                                toggleAutoDetection()
+                            "
+                        >
+                        <span
+                            class="large-slider"
+                        ></span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- FEEDS -->
+            <div class="menu-section">
+                <div class="section-title">
+                    Select Feed
+                </div>
+                <div
+                    id="feed-list"
+                    class="feed-list"
+                >
+                    Loading...
+                </div>
+            </div>
+
+            <!-- FEED MONITOR -->
+            <div class="menu-section">
+                <div class="section-title">
+                    System Monitor
+                </div>
+                <div id="monitor-list">
+                    Loading...
+                </div>
+            </div>
+
+            <!-- FULLSCREEN -->
+            <div class="menu-section">
+                <button
+                    class="fullscreen-button"
+                    onclick="toggleFullscreen()"
+                >
+                    ⛶ &nbsp; Fullscreen
+                </button>
+            </div>
+
+        </aside>
+    </div>
+
+</div>
+
+<script>
+    /* ========================================================
+       STATE
+    ======================================================== */
+    let currentFeed = null;
+    let autoDetection = false;
+    let feeds = [];
+
+    /* ========================================================
+       MENU
+    ======================================================== */
+    function openMenu() {
+        document
+            .getElementById(
+                "menu-overlay"
+            )
+            .classList.add("open");
+    }
+
+    function closeMenu() {
+        document
+            .getElementById(
+                "menu-overlay"
+            )
+            .classList.remove("open");
+    }
+
+    function handleOverlayClick(
+        event
+    ) {
+        /*
+         * Clicking the dark area outside
+         * the side panel closes the menu.
+         */
+        if (
+            event.target.id
+            === "menu-overlay"
+        ) {
+            closeMenu();
+        }
+    }
+
+    /* ========================================================
+       FULLSCREEN
+       ======================================================== */
+    function toggleFullscreen() {
+        if (!document.fullscreenElement) {
+            document.documentElement
+                .requestFullscreen()
+                .catch(
+                    error => {
+                        console.error(
+                            "Fullscreen failed:",
+                            error
+                        );
+                    }
+                );
+        }
+        else {
+            document.exitFullscreen();
+        }
+    }
+
+    /* ========================================================
+       YOUTUBE
+       ======================================================== */
+    function extractYouTubeId(
+        url
+    ) {
+        try {
+            const parsed =
+                new URL(url);
+
+            if (
+                parsed.hostname.includes(
+                    "youtu.be"
+                )
+            ) {
+                return parsed.pathname.substring(
+                    1
+                );
+            }
+
+            if (
+                parsed.searchParams.has("v")
+            ) {
+                return parsed
+                    .searchParams
+                    .get("v");
+            }
+
+            const parts =
+                parsed.pathname.split("/");
+
+            const liveIndex =
+                parts.indexOf("live");
+
+            if (
+                liveIndex !== -1
+                && parts[liveIndex + 1]
+            ) {
+                return parts[
+                    liveIndex + 1
+                ];
+            }
+        }
+        catch (error) {
+            console.error(
+                "Could not parse YouTube URL:",
+                error
+            );
+        }
+        return null;
+    }
+
+    function showFeed(feed) {
+        if (!feed) {
+            return;
+        }
+
+        if (
+            currentFeed
+            === feed.name
+        ) {
+            return;
+        }
+
+        currentFeed =
+            feed.name;
+
+        const videoId =
+            extractYouTubeId(
+                feed.youtube_url
+            );
+
+        if (!videoId) {
+            console.error(
+                "No YouTube ID found."
+            );
+            return;
+        }
+
+        const iframe =
+            document.getElementById(
+                "youtube-player"
+            );
+
+        iframe.src =
+            "https://www.youtube.com/embed/"
+            + videoId
+            + "?autoplay=1&mute=1";
+
+        document.getElementById(
+            "feed-name"
+        ).textContent =
+            feed.name;
+    }
+
+    /* ========================================================
+       AUTO DETECTION
+       ======================================================== */
+    async function toggleAutoDetection() {
+        const checkbox =
+            document.getElementById(
+                "auto-detection"
+            );
+
+        autoDetection =
+            checkbox.checked;
+
+        try {
+            await fetch(
+                "/api/auto-detection",
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type":
+                            "application/json"
+                    },
+                    body: JSON.stringify(
+                        autoDetection
+                    )
+                }
+            );
+        }
+        catch (error) {
+            console.error(
+                "Could not change auto detection:",
+                error
+            );
+        }
+    }
+
+    /* ========================================================
+       MANUAL FEED SELECTION
+       ======================================================== */
+    async function selectFeed(
+        feedName
+    ) {
+        try {
+            const response =
+                await fetch(
+                    "/api/select-feed"
+                    + "?feed_name="
+                    + encodeURIComponent(
+                        feedName
+                    ),
+                    {
+                        method: "POST"
+                    }
+                );
+
+            const result =
+                await response.json();
+
+            if (!result.success) {
+                console.error(
+                    result.error
+                );
+                return;
+            }
+
+            const feed =
+                feeds.find(
+                    item =>
+                        item.name
+                        === feedName
+                );
+
+            if (feed) {
+                showFeed(feed);
+            }
+            /*
+             * Do not automatically turn
+             * Auto Detection off here.
+             *
+             * The user can manually pick
+             * a feed while Auto Detection
+             * remains enabled, and the
+             * backend will continue to
+             * manage selection.
+             */
+            renderFeedList();
+        }
+        catch (error) {
+            console.error(
+                "Feed selection failed:",
+                error
+            );
+        }
+    }
+
+    /* ========================================================
+       FEED LIST
+       ======================================================== */
+    function renderFeedList() {
+        const container =
+            document.getElementById(
+                "feed-list"
+            );
+
+        container.innerHTML = "";
+
+        feeds.forEach(
+            feed => {
+                const button =
+                    document.createElement(
+                        "button"
+                    );
+
+                button.className =
+                    "feed-button";
+
+                if (
+                    feed.name
+                    === currentFeed
+                ) {
+                    button.classList.add(
+                        "selected"
+                    );
+                }
+
+                const left =
+                    document.createElement(
+                        "div"
+                    );
+
+                const name =
+                    document.createElement(
+                        "div"
+                    );
+                name.className =
+                    "feed-button-name";
+                name.textContent =
+                    feed.name;
+
+                const subtitle =
+                    document.createElement(
+                        "div"
+                    );
+                subtitle.className =
+                    "feed-button-subtitle";
+                subtitle.textContent =
+                    feed.status;
+
+                left.appendChild(
+                    name
+                );
+                left.appendChild(
+                    subtitle
+                );
+
+                const right =
+                    document.createElement(
+                        "div"
+                    );
+
+                right.className =
+                    "feed-button-status";
+
+                if (feed.detected) {
+                    right.innerHTML =
+                        `
+                        <div
+                            class="feed-good"
+                        >
+                            🦦 ${feed.otter_count}
+                        </div>
+                        <div
+                            class="feed-button-confidence"
+                        >
+                            ${
+                                (
+                                    feed.best_confidence
+                                    * 100
+                                ).toFixed(0)
+                            }%
+                        </div>
+                        `;
+                }
+                else {
+                    right.innerHTML =
+                        `
+                        <div
+                            class="feed-bad"
+                        >
+                            —
+                        </div>
+                        `;
+                }
+
+                button.appendChild(
+                    left
+                );
+                button.appendChild(
+                    right
+                );
+
+                button.onclick =
+                    () => {
+                        selectFeed(
+                            feed.name
+                        );
+                    };
+
+                container.appendChild(
+                    button
+                );
+            }
+        );
+    }
+
+    /* ========================================================
+       SYSTEM MONITOR
+       ======================================================== */
+    function renderMonitor() {
+        const container =
+            document.getElementById(
+                "monitor-list"
+            );
+
+        container.innerHTML = "";
+
+        feeds.forEach(
+            feed => {
+                const row =
+                    document.createElement(
+                        "div"
+                    );
+
+                row.className =
+                    "monitor-item";
+
+                const name =
+                    document.createElement(
+                        "div"
+                    );
+
+                name.className =
+                    "monitor-name";
+                name.textContent =
+                    feed.name;
+
+                const info =
+                    document.createElement(
+                        "div"
+                    );
+
+                info.className =
+                    "monitor-info";
+
+                const confidence =
+                    feed.best_confidence
+                        ? (
+                            feed.best_confidence
+                            * 100
+                        ).toFixed(0)
+                        + "%"
+                        : "—";
+
+                info.textContent =
+                    feed.detected
+                        ? `${feed.otter_count} otters • ${confidence}`
+                        : feed.status;
+
+                row.appendChild(
+                    name
+                );
+                row.appendChild(
+                    info
+                );
+
+                container.appendChild(
+                    row
+                );
+            }
+        );
+    }
+
+    /* ========================================================
+       HUD
+       ======================================================== */
+    function updateHUD(
+        feed
+    ) {
+        if (!feed) {
+            return;
+        }
+
+        document.getElementById(
+            "feed-name"
+        ).textContent =
+            feed.name;
+
+        const status =
+            document.getElementById(
+                "detection-status"
+            );
+
+        status.textContent =
+            feed.status;
+
+        status.className =
+            "hud-status "
+            + (
+                feed.detected
+                    ? "detected"
+                    : "not-detected"
+            );
+
+        document.getElementById(
+            "otter-count"
+        ).textContent =
+            feed.otter_count;
+
+        document.getElementById(
+            "confidence"
+        ).textContent =
+            feed.best_confidence
+                ? (
+                    feed.best_confidence
+                    * 100
+                ).toFixed(0)
+                + "%"
+                : "—";
+
+        updateCountdown(
+            feed.next_scan
+        );
+    }
+
+    /* ========================================================
+       COUNTDOWN
+       ======================================================== */
+    function updateCountdown(
+        nextScan
+    ) {
+        if (!nextScan) {
+            document.getElementById(
+                "next-scan"
+            ).textContent =
+                "—";
+            return;
+        }
+
+        const seconds =
+            Math.max(
+                0,
+                Math.ceil(
+                    nextScan * 1000
+                    - Date.now()
+                ) / 1000
+            );
+
+        document.getElementById(
+            "next-scan"
+        ).textContent =
+            Math.ceil(
+                seconds
+            ) + "s";
+    }
+
+    /* ========================================================
+       API STATUS
+       ======================================================== */
+    async function updateStatus() {
+        try {
+            const response =
+                await fetch(
+                    "/api/status"
+                );
+
+            const data =
+                await response.json();
+
+            if (
+                !data.feeds
+                || !data.feeds.length
+            ) {
+                return;
+            }
+
+            feeds =
+                data.feeds;
+
+            autoDetection =
+                data.auto_detection;
+
+            const selectedFeed =
+                feeds.find(
+                    feed =>
+                        feed.name
+                        === data.current_feed
+                );
+
+            /*
+             * Only change the video when
+             * the backend actually selected
+             * another feed.
+             */
+            if (
+                selectedFeed
+                && selectedFeed.name
+                    !== currentFeed
+            ) {
+                showFeed(
+                    selectedFeed
+                );
+            }
+
+            /*
+             * Keep toggle synchronized.
+             */
+            document.getElementById(
+                "auto-detection"
+            ).checked =
+                autoDetection;
+
+            /*
+             * Update interface.
+             */
+            updateHUD(
+                selectedFeed
+            );
+
+            renderFeedList();
+            renderMonitor();
+        }
+        catch (error) {
+            console.error(
+                "Status update failed:",
+                error
+            );
+        }
+    }
+
+    /* ========================================================
+       START
+       ======================================================== */
+    updateStatus();
+
+    setInterval(
+        updateStatus,
+        500
+    );
+
+</script>
+
+</body>
+</html>

@@ -1,10 +1,14 @@
-import time
 import threading
+import time
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
 import cv2
 import yt_dlp
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
 from huggingface_hub import hf_hub_download
 from ultralytics import YOLO
 
@@ -13,45 +17,336 @@ from ultralytics import YOLO
 # Configuration
 # ============================================================
 
-MODEL_REPO = "OceanCV/Southern_Sea_Otter_Tracking"
-MODEL_FILE = "sea_otters.pt"
+CHECK_INTERVAL = 20
 
-YOUTUBE_URL = "https://www.youtube.com/watch?v=NqOmHpwMUxs"
+DETECTION_THRESHOLD = 0.25
+DISPLAY_THRESHOLD = 0.35
 
-# How often YOLO analyzes a frame
-CHECK_INTERVAL = 10
-
-# YOLO will consider detections above this threshold
-DETECTION_THRESHOLD = 0.05
-
-# Only draw boxes above this threshold
-DISPLAY_THRESHOLD = 0.30
-
-# YouTube 720p video-only HLS stream
+# YouTube format 232 = 1280x720, video-only HLS
 STREAM_FORMAT = "232"
 
-# Save screenshots here
 OUTPUT_DIR = Path("detections")
 OUTPUT_DIR.mkdir(exist_ok=True)
 
+AUTO_SWITCH_MARGIN = 0.05
+
 
 # ============================================================
-# Load Model
+# Feed
+# ============================================================
+
+@dataclass
+class Feed:
+    """
+    Represents one OtterWatch video feed.
+
+    Configuration:
+        name
+        youtube_url
+        video_mode
+
+    Runtime state:
+        detected
+        otter_count
+        confidence values
+        scan timestamps
+        status
+        screenshot
+    """
+
+    name: str
+    youtube_url: str
+    video_mode: str = "youtube_live"
+
+    detected: bool = False
+    otter_count: int = 0
+    best_confidence: float = 0.0
+    average_confidence: float = 0.0
+
+    last_scan: str | None = None
+    next_scan: float | None = None
+
+    status: str = "STARTING"
+
+    screenshot: str | None = None
+    error: str | None = None
+
+    def to_dict(self):
+        """Convert the feed into JSON-friendly data."""
+
+        return asdict(self)
+    def score(self) -> float:
+        """
+        Calculate how attractive this feed is for auto-selection.
+
+        A feed without a qualifying otter gets a score of 0.
+
+        Multiple otters provide a modest bonus, but confidence
+        remains the dominant factor.
+        """
+        if not self.detected:
+            return 0.0
+
+        # Confidence is the primary factor.
+        score = self.best_confidence
+
+        # Small bonus for additional otters.
+        if self.otter_count > 1:
+            score += min(
+                0.15,
+                (self.otter_count - 1) * 0.05
+            )
+
+        return min(score, 1.0)
+        
+
+# ============================================================
+# Feeds
+# ============================================================
+
+FEEDS = [
+    Feed(
+        name="Seattle Aquarium",
+        youtube_url="https://www.youtube.com/watch?v=NqOmHpwMUxs",
+    ),
+
+    Feed(
+        name="Monterey Bay Aquarium",
+        youtube_url="https://www.youtube.com/watch?v=abbR-Ttd-cA",
+    ),
+    
+    Feed(
+        name="Vancouver Aquarium",
+        youtube_url="https://www.youtube.com/watch?v=9mg9PoFEX2U",
+    ),
+    
+    Feed(
+        name="Vancouver Aquarium 2",
+        youtube_url="https://www.youtube.com/watch?v=_KXHUb0wFRE"
+    )
+]
+
+auto_detection_enabled = True
+
+current_feed_id = FEEDS[0].name
+
+selection_lock = threading.Lock()
+
+# ============================================================
+# Feed Selection
+# ============================================================
+
+def get_feed(feed_name):
+    """Return a Feed object by name."""
+
+    for feed in FEEDS:
+
+        if feed.name == feed_name:
+            return feed
+
+    return None
+
+
+def set_current_feed(feed_name):
+    """Manually select the current feed."""
+
+    global current_feed_id
+
+    feed = get_feed(feed_name)
+
+    if feed is None:
+        return False
+
+    with selection_lock:
+        current_feed_id = feed.name
+
+    print(
+        f"Current feed changed to: "
+        f"{feed.name}"
+    )
+
+    return True
+
+
+def get_current_feed():
+    """Return the currently selected Feed."""
+
+    with selection_lock:
+        selected_name = current_feed_id
+
+    return get_feed(selected_name)
+
+def select_best_feed():
+    """
+    Select the best feed when automatic detection is enabled.
+
+    A new feed must beat the current feed by at least
+    AUTO_SWITCH_MARGIN before we switch.
+    """
+
+    global current_feed_id
+
+    with selection_lock:
+
+        if not auto_detection_enabled:
+            return
+
+        current_feed = get_feed(
+            current_feed_id
+        )
+
+        if current_feed is None:
+            return
+
+    # --------------------------------------------------------
+    # Find the best detected feed
+    # --------------------------------------------------------
+
+    with state_lock:
+
+        candidates = [
+            feed
+            for feed in FEEDS
+            if feed.detected
+        ]
+
+        if not candidates:
+            return
+
+        best_feed = max(
+            candidates,
+            key=lambda feed: feed.score()
+        )
+
+        best_score = best_feed.score()
+
+        current_score = (
+            current_feed.score()
+            if current_feed
+            else 0.0
+        )
+
+    # --------------------------------------------------------
+    # Already watching the best feed
+    # --------------------------------------------------------
+
+    if current_feed is not None:
+        if best_feed.name == current_feed.name:
+            return
+
+    # --------------------------------------------------------
+    # First detected feed gets priority
+    # --------------------------------------------------------
+
+    if current_feed is None:
+        set_current_feed(
+            best_feed.name
+        )
+        return
+
+    # --------------------------------------------------------
+    # Current feed has no otter
+    # --------------------------------------------------------
+
+    if current_score == 0:
+
+        print(
+            f"AUTO SWITCH: "
+            f"{current_feed.name} → "
+            f"{best_feed.name} "
+            f"({best_score:.1%})"
+        )
+
+        set_current_feed(
+            best_feed.name
+        )
+
+        return
+
+    # --------------------------------------------------------
+    # Switch only if the new feed is significantly better
+    # --------------------------------------------------------
+
+    improvement = (
+        best_score - current_score
+    )
+
+    if improvement >= AUTO_SWITCH_MARGIN:
+
+        print(
+            f"AUTO SWITCH: "
+            f"{current_feed.name} "
+            f"({current_score:.1%}) → "
+            f"{best_feed.name} "
+            f"({best_score:.1%})"
+        )
+
+        set_current_feed(
+            best_feed.name
+        )
+        
+def auto_selection_worker():
+    """
+    Periodically evaluate all feeds and switch to the
+    strongest feed when Auto Detection is enabled.
+    """
+
+    while True:
+
+        try:
+            select_best_feed()
+
+        except Exception as e:
+
+            print(
+                f"Auto-selection error: {e}"
+            )
+
+        time.sleep(
+            CHECK_INTERVAL
+        )
+
+# ============================================================
+# FastAPI
+# ============================================================
+
+app = FastAPI(
+    title="OtterWatch"
+)
+
+templates = Jinja2Templates(
+    directory="templates"
+)
+
+
+# ============================================================
+# Thread synchronization
+# ============================================================
+
+state_lock = threading.Lock()
+
+
+# ============================================================
+# Model
 # ============================================================
 
 def load_model():
     """Download and load the OceanCV sea otter model."""
 
+    print("Loading sea otter model...")
+
     model_path = hf_hub_download(
-        repo_id=MODEL_REPO,
-        filename=MODEL_FILE,
+        repo_id="OceanCV/Southern_Sea_Otter_Tracking",
+        filename="sea_otters.pt",
     )
 
-    print(f"Loading model: {model_path}")
+    print(f"Model: {model_path}")
 
     model = YOLO(model_path)
 
-    print(f"Model classes: {model.names}")
+    print(
+        f"Classes: {model.names}"
+    )
 
     return model
 
@@ -61,7 +356,9 @@ def load_model():
 # ============================================================
 
 def get_stream_url(youtube_url):
-    """Resolve YouTube URL into a direct video stream URL."""
+    """
+    Resolve a YouTube URL to a direct video stream URL.
+    """
 
     options = {
         "format": STREAM_FORMAT,
@@ -69,6 +366,7 @@ def get_stream_url(youtube_url):
     }
 
     with yt_dlp.YoutubeDL(options) as ydl:
+
         info = ydl.extract_info(
             youtube_url,
             download=False,
@@ -78,110 +376,15 @@ def get_stream_url(youtube_url):
 
 
 # ============================================================
-# Continuous Stream Reader
-# ============================================================
-
-class LiveStream:
-
-    def __init__(self, stream_url):
-
-        self.stream_url = stream_url
-
-        self.capture = None
-
-        self.latest_frame = None
-
-        self.lock = threading.Lock()
-
-        self.running = False
-
-        self.thread = None
-
-    def start(self):
-
-        self.capture = cv2.VideoCapture(
-            self.stream_url
-        )
-
-        # Try to minimize buffering.
-        self.capture.set(
-            cv2.CAP_PROP_BUFFERSIZE,
-            1,
-        )
-
-        if not self.capture.isOpened():
-
-            raise RuntimeError(
-                "Could not open YouTube stream."
-            )
-
-        self.running = True
-
-        self.thread = threading.Thread(
-            target=self._read_frames,
-            daemon=True,
-        )
-
-        self.thread.start()
-
-        print("Background stream reader started.")
-
-    def _read_frames(self):
-
-        while self.running:
-
-            success, frame = self.capture.read()
-
-            if not success:
-
-                print(
-                    "Stream read failed. "
-                    "Retrying..."
-                )
-
-                time.sleep(0.5)
-
-                continue
-
-            # Keep ONLY the newest frame.
-            #
-            # This is the important part.
-            #
-            # We never build up a queue of old frames.
-            with self.lock:
-
-                self.latest_frame = frame
-
-    def get_latest_frame(self):
-
-        with self.lock:
-
-            if self.latest_frame is None:
-                return None
-
-            return self.latest_frame.copy()
-
-    def stop(self):
-
-        self.running = False
-
-        if self.thread is not None:
-
-            self.thread.join(
-                timeout=2
-            )
-
-        if self.capture is not None:
-
-            self.capture.release()
-
-
-# ============================================================
-# Otter Detection
+# Detection
 # ============================================================
 
 def analyze_frame(model, frame):
-    """Run YOLO on a single frame."""
+    """
+    Run the YOLO detector on one frame.
+
+    Returns a list of detections.
+    """
 
     results = model(
         frame,
@@ -193,52 +396,55 @@ def analyze_frame(model, frame):
 
     detections = []
 
-    if result.boxes is not None:
+    if result.boxes is None:
+        return detections
 
-        for box in result.boxes:
+    for box in result.boxes:
 
-            confidence = float(
-                box.conf[0]
-            )
+        confidence = float(
+            box.conf[0]
+        )
 
-            class_id = int(
-                box.cls[0]
-            )
+        class_id = int(
+            box.cls[0]
+        )
 
-            class_name = result.names[
-                class_id
-            ]
+        class_name = result.names[
+            class_id
+        ]
 
-            x1, y1, x2, y2 = map(
-                int,
-                box.xyxy[0],
-            )
+        x1, y1, x2, y2 = map(
+            int,
+            box.xyxy[0],
+        )
 
-            detections.append(
-                {
-                    "class": class_name,
-                    "confidence": confidence,
-                    "box": (
-                        x1,
-                        y1,
-                        x2,
-                        y2,
-                    ),
-                }
-            )
+        detections.append(
+            {
+                "class": class_name,
+                "confidence": confidence,
+                "box": (
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                ),
+            }
+        )
 
     return detections
 
 
 # ============================================================
-# Draw Bounding Boxes
+# Drawing
 # ============================================================
 
 def draw_detections(
     frame,
     detections,
 ):
-    """Draw qualifying detections."""
+    """
+    Draw only detections above DISPLAY_THRESHOLD.
+    """
 
     annotated = frame.copy()
 
@@ -255,12 +461,8 @@ def draw_detections(
             "box"
         ]
 
-        class_name = detection[
-            "class"
-        ]
-
         label = (
-            f"{class_name} "
+            f"{detection['class']} "
             f"{confidence:.1%}"
         )
 
@@ -289,12 +491,16 @@ def draw_detections(
 
 
 # ============================================================
-# Detection Statistics
+# Update Feed State
 # ============================================================
 
-def get_detection_stats(
+def update_feed_detection(
+    feed,
     detections,
 ):
+    """
+    Update the Feed object using the latest YOLO results.
+    """
 
     confirmed = [
         detection
@@ -303,335 +509,406 @@ def get_detection_stats(
         >= DISPLAY_THRESHOLD
     ]
 
-    if not confirmed:
+    if confirmed:
 
-        return {
-            "detected": False,
-            "count": 0,
-            "best_confidence": 0.0,
-            "average_confidence": 0.0,
-        }
+        confidences = [
+            detection["confidence"]
+            for detection in confirmed
+        ]
 
-    confidences = [
-        detection["confidence"]
-        for detection in confirmed
-    ]
+        feed.detected = True
 
-    return {
-        "detected": True,
-        "count": len(confirmed),
-        "best_confidence": max(
+        feed.otter_count = len(
+            confirmed
+        )
+
+        feed.best_confidence = max(
             confidences
-        ),
-        "average_confidence": (
+        )
+
+        feed.average_confidence = (
             sum(confidences)
             / len(confidences)
+        )
+
+        feed.status = (
+            "OTTER DETECTED"
+        )
+
+    else:
+
+        feed.detected = False
+
+        feed.otter_count = 0
+
+        feed.best_confidence = 0.0
+
+        feed.average_confidence = 0.0
+
+        feed.status = (
+            "NO OTTER DETECTED"
+        )
+
+
+# ============================================================
+# Screenshot
+# ============================================================
+
+def save_detection_image(
+    feed,
+    frame,
+    detections,
+):
+    """
+    Save an annotated detection screenshot.
+    """
+
+    timestamp = datetime.now().strftime(
+        "%Y%m%d_%H%M%S"
+    )
+
+    safe_name = (
+        feed.name
+        .lower()
+        .replace(" ", "_")
+    )
+
+    annotated = draw_detections(
+        frame,
+        detections,
+    )
+
+    filename = (
+        OUTPUT_DIR
+        / (
+            f"{safe_name}_"
+            f"{timestamp}.jpg"
+        )
+    )
+
+    cv2.imwrite(
+        str(filename),
+        annotated,
+    )
+
+    feed.screenshot = str(
+        filename
+    )
+
+
+# ============================================================
+# Live Feed Worker
+# ============================================================
+
+def run_live_detection(feed):
+    """
+    Continuously consume a live YouTube feed,
+    but only run YOLO every CHECK_INTERVAL seconds.
+    """
+
+    print(
+        f"\n[{feed.name}] "
+        "Starting..."
+    )
+
+    try:
+
+        # Each worker gets its own model.
+        # This avoids concurrent inference through
+        # the same model instance.
+
+        model = load_model()
+
+        print(
+            f"[{feed.name}] "
+            "Resolving YouTube stream..."
+        )
+
+        stream_url = get_stream_url(
+            feed.youtube_url
+        )
+
+        print(
+            f"[{feed.name}] "
+            "Stream URL acquired."
+        )
+
+        cap = cv2.VideoCapture(
+            stream_url
+        )
+
+        if not cap.isOpened():
+
+            raise RuntimeError(
+                "Could not open stream."
+            )
+
+        print(
+            f"[{feed.name}] "
+            "Connected."
+        )
+
+        while True:
+
+            # ----------------------------------------------
+            # Get frame
+            # ----------------------------------------------
+
+            success, frame = (
+                cap.read()
+            )
+
+            if not success:
+
+                print(
+                    f"[{feed.name}] "
+                    "Failed to read frame."
+                )
+
+                with state_lock:
+
+                    feed.status = (
+                        "STREAM ERROR"
+                    )
+
+                    feed.error = (
+                        "Failed to read video frame."
+                    )
+
+                time.sleep(2)
+
+                continue
+
+            # ----------------------------------------------
+            # Run detection
+            # ----------------------------------------------
+
+            scan_start = time.time()
+
+            detections = analyze_frame(
+                model,
+                frame,
+            )
+
+            # ----------------------------------------------
+            # Update Feed object
+            # ----------------------------------------------
+
+            with state_lock:
+
+                update_feed_detection(
+                    feed,
+                    detections,
+                )
+
+                feed.last_scan = (
+                    datetime.now().isoformat()
+                )
+
+            # ----------------------------------------------
+            # Save screenshot
+            # ----------------------------------------------
+
+            # with state_lock:
+
+            #     save_detection_image(
+            #         feed,
+            #         frame,
+            #         detections,
+            #     )
+
+            # ----------------------------------------------
+            # Calculate next scan
+            # ----------------------------------------------
+
+            elapsed = (
+                time.time()
+                - scan_start
+            )
+
+            sleep_time = max(
+                0,
+                CHECK_INTERVAL
+                - elapsed,
+            )
+
+            with state_lock:
+
+                feed.next_scan = (
+                    time.time()
+                    + sleep_time
+                )
+
+                feed.error = None
+
+            # ----------------------------------------------
+            # Logging
+            # ----------------------------------------------
+
+            with state_lock:
+
+                print(
+                    f"[{feed.name}] "
+                    f"Otters={feed.otter_count} | "
+                    f"Best="
+                    f"{feed.best_confidence:.1%}"
+                )
+
+            time.sleep(
+                sleep_time
+            )
+
+    except Exception as e:
+
+        print(
+            f"[{feed.name}] ERROR: {e}"
+        )
+
+        with state_lock:
+
+            feed.status = "ERROR"
+
+            feed.error = str(e)
+
+    finally:
+
+        try:
+            cap.release()
+        except Exception:
+            pass
+
+
+# ============================================================
+# Start All Feeds
+# ============================================================
+
+def start_all_feeds():
+    """
+    Start one background worker for every Feed object.
+    """
+
+    for feed in FEEDS:
+
+        thread = threading.Thread(
+            target=run_live_detection,
+            args=(feed,),
+            daemon=True,
+            name=feed.name,
+        )
+
+        thread.start()
+
+        print(
+            f"Started worker: "
+            f"{feed.name}"
+        )
+
+
+# ============================================================
+# FastAPI Startup
+# ============================================================
+
+@app.on_event("startup")
+def startup_event():
+
+    start_all_feeds()
+
+    auto_thread = threading.Thread(
+        target=auto_selection_worker,
+        daemon=True,
+        name="AutoSelector",
+    )
+
+    auto_thread.start()
+
+    print(
+        "Auto-selection worker started."
+    )
+
+
+# ============================================================
+# Web Routes
+# ============================================================
+
+@app.get(
+    "/",
+    response_class=HTMLResponse,
+)
+async def home(
+    request: Request
+):
+
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+    )
+
+@app.get("/api/status")
+async def status():
+
+    with state_lock:
+        feed_data = [
+            feed.to_dict()
+            for feed in FEEDS
+        ]
+
+    current_feed = get_current_feed()
+
+    return {
+        "feeds": feed_data,
+        "current_feed": (
+            current_feed.name
+            if current_feed
+            else None
         ),
+        "auto_detection": (
+            auto_detection_enabled
+        ),
+    }
+    
+@app.post("/api/auto-detection")
+async def set_auto_detection(request: Request):
+
+    global auto_detection_enabled
+
+    enabled = await request.json()
+
+    auto_detection_enabled = bool(enabled)
+
+    print(
+        "Auto detection:",
+        "ON" if auto_detection_enabled else "OFF",
+    )
+
+    return {
+        "auto_detection": auto_detection_enabled
+    }
+
+
+@app.post("/api/select-feed")
+async def select_feed(feed_name: str):
+
+    success = set_current_feed(
+        feed_name
+    )
+
+    if not success:
+
+        return {
+            "success": False,
+            "error": (
+                f"Feed not found: {feed_name}"
+            ),
+        }
+
+    return {
+        "success": True,
+        "current_feed": feed_name,
     }
 
 
 # ============================================================
-# Main
+# Run:
+#
+# py -3.11 -m uvicorn main:app --reload
 # ============================================================
-
-def main():
-
-    print("=" * 60)
-    print("OTTERWATCH")
-    print("=" * 60)
-
-    # --------------------------------------------------------
-    # Load model
-    # --------------------------------------------------------
-
-    model = load_model()
-
-    # --------------------------------------------------------
-    # Connect to YouTube
-    # --------------------------------------------------------
-
-    print("\nConnecting to YouTube...")
-
-    stream_url = get_stream_url(
-        YOUTUBE_URL
-    )
-
-    print("Stream URL acquired.")
-
-    # --------------------------------------------------------
-    # Start background stream reader
-    # --------------------------------------------------------
-
-    stream = LiveStream(
-        stream_url
-    )
-
-    stream.start()
-
-    print(
-        "\nLive stream reader running."
-    )
-
-    print(
-        f"YOLO scans every "
-        f"{CHECK_INTERVAL} seconds."
-    )
-
-    print(
-        "Press Q to quit."
-    )
-
-    # --------------------------------------------------------
-    # State
-    # --------------------------------------------------------
-
-    last_detections = []
-
-    next_detection_time = (
-        time.time()
-    )
-
-    sample_number = 0
-
-    try:
-
-        while True:
-
-            # ------------------------------------------------
-            # Get newest available frame
-            # ------------------------------------------------
-
-            frame = (
-                stream.get_latest_frame()
-            )
-
-            if frame is None:
-
-                print(
-                    "Waiting for first frame..."
-                )
-
-                time.sleep(0.1)
-
-                continue
-
-            current_time = (
-                time.time()
-            )
-
-            # ------------------------------------------------
-            # Run YOLO every 10 seconds
-            # ------------------------------------------------
-
-            if (
-                current_time
-                >= next_detection_time
-            ):
-
-                sample_number += 1
-
-                timestamp = (
-                    datetime.now()
-                    .strftime(
-                        "%Y%m%d_%H%M%S"
-                    )
-                )
-
-                print("\n" + "=" * 60)
-
-                print(
-                    f"Scan #{sample_number} "
-                    f"| {timestamp}"
-                )
-
-                # Analyze the CURRENT frame
-                last_detections = (
-                    analyze_frame(
-                        model,
-                        frame,
-                    )
-                )
-
-                # ------------------------------------------------
-                # Calculate statistics
-                # ------------------------------------------------
-
-                stats = (
-                    get_detection_stats(
-                        last_detections
-                    )
-                )
-
-                if stats["detected"]:
-
-                    print(
-                        "🦦 OTTER DETECTED"
-                    )
-
-                    print(
-                        f"   Count: "
-                        f"{stats['count']}"
-                    )
-
-                    print(
-                        "   Best confidence: "
-                        f"{stats['best_confidence']:.1%}"
-                    )
-
-                    print(
-                        "   Average confidence: "
-                        f"{stats['average_confidence']:.1%}"
-                    )
-
-                else:
-
-                    print(
-                        "No qualifying "
-                        "otters detected."
-                    )
-
-                # ------------------------------------------------
-                # Save screenshot
-                # ------------------------------------------------
-
-                annotated = (
-                    draw_detections(
-                        frame,
-                        last_detections,
-                    )
-                )
-
-                filename = (
-                    OUTPUT_DIR
-                    / (
-                        f"sample_"
-                        f"{sample_number:04d}_"
-                        f"{timestamp}.jpg"
-                    )
-                )
-
-                cv2.imwrite(
-                    str(filename),
-                    annotated,
-                )
-
-                print(
-                    f"Saved: {filename}"
-                )
-
-                # Schedule next scan
-                next_detection_time = (
-                    current_time
-                    + CHECK_INTERVAL
-                )
-
-            # ------------------------------------------------
-            # Create live display
-            # ------------------------------------------------
-
-            display_frame = (
-                draw_detections(
-                    frame,
-                    last_detections,
-                )
-            )
-
-            # ------------------------------------------------
-            # Status HUD
-            # ------------------------------------------------
-
-            if last_detections:
-
-                stats = (
-                    get_detection_stats(
-                        last_detections
-                    )
-                )
-
-                if stats["detected"]:
-
-                    status = (
-                        f"OTTER DETECTED | "
-                        f"{stats['count']} | "
-                        f"{stats['best_confidence']:.0%}"
-                    )
-
-                else:
-
-                    status = (
-                        "NO QUALIFYING OTTER"
-                    )
-
-            else:
-
-                status = (
-                    "INITIALIZING..."
-                )
-
-            # Status
-            cv2.putText(
-                display_frame,
-                status,
-                (20, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1.0,
-                (0, 255, 0),
-                2,
-            )
-
-            # Countdown
-            seconds_remaining = max(
-                0,
-                int(
-                    next_detection_time
-                    - time.time()
-                ),
-            )
-
-            cv2.putText(
-                display_frame,
-                (
-                    f"Next scan: "
-                    f"{seconds_remaining}s"
-                ),
-                (20, 75),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.7,
-                (255, 255, 255),
-                2,
-            )
-
-            # ------------------------------------------------
-            # Display
-            # ------------------------------------------------
-
-            cv2.imshow(
-                "OtterWatch",
-                display_frame,
-            )
-
-            # Q = quit
-            if (
-                cv2.waitKey(1)
-                & 0xFF
-                == ord("q")
-            ):
-                break
-
-    finally:
-
-        print(
-            "\nStopping OtterWatch..."
-        )
-
-        stream.stop()
-
-        cv2.destroyAllWindows()
-
-
-# ============================================================
-# Entry Point
-# ============================================================
-
-if __name__ == "__main__":
-    main()
