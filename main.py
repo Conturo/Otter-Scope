@@ -4,6 +4,8 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
+import webbrowser
+import uvicorn
 
 import cv2
 import yt_dlp
@@ -16,6 +18,7 @@ from ultralytics import YOLO
 # Configuration
 # ============================================================
 
+BASE_DIR = Path(__file__).resolve().parent
 CHECK_INTERVAL = 20
 
 DETECTION_THRESHOLD = 0.25
@@ -23,9 +26,6 @@ DISPLAY_THRESHOLD = 0.35
 
 # YouTube format 232 = 1280x720, video-only HLS
 STREAM_FORMAT = "232"
-
-OUTPUT_DIR = Path("detections")
-OUTPUT_DIR.mkdir(exist_ok=True)
 
 AUTO_SWITCH_MARGIN = 0.05
 
@@ -102,7 +102,7 @@ class Feed:
 # Feeds
 # ============================================================
 
-FEEDS_CONFIG = Path("config/feeds.json")
+FEEDS_CONFIG = BASE_DIR / "config/feeds.json"
 
 def load_feeds():
     """Load Feed objects from config/feeds.json."""
@@ -316,7 +316,7 @@ app = FastAPI(
 )
 
 templates = Jinja2Templates(
-    directory="templates"
+    directory=str(BASE_DIR / "templates")
 )
 
 # ============================================================
@@ -334,7 +334,7 @@ def load_model():
 
     print("Loading sea otter model...")
 
-    model_path = Path("models/sea_otters.pt")
+    model_path = BASE_DIR / "models" / "sea_otters.pt"
 
     if not model_path.exists():
         raise FileNotFoundError(
@@ -565,51 +565,6 @@ def update_feed_detection(
         feed.status = (
             "NO OTTER DETECTED"
         )
-
-# ============================================================
-# Screenshot
-# ============================================================
-
-def save_detection_image(
-    feed,
-    frame,
-    detections,
-):
-    """
-    Save an annotated detection screenshot.
-    """
-
-    timestamp = datetime.now().strftime(
-        "%Y%m%d_%H%M%S"
-    )
-
-    safe_name = (
-        feed.name
-        .lower()
-        .replace(" ", "_")
-    )
-
-    annotated = draw_detections(
-        frame,
-        detections,
-    )
-
-    filename = (
-        OUTPUT_DIR
-        / (
-            f"{safe_name}_"
-            f"{timestamp}.jpg"
-        )
-    )
-
-    cv2.imwrite(
-        str(filename),
-        annotated,
-    )
-
-    feed.screenshot = str(
-        filename
-    )
 
 # ============================================================
 # Live Feed Worker
@@ -870,6 +825,10 @@ def start_all_feeds():
             f"{feed.name}"
         )
 
+def open_browser():
+    time.sleep(3)
+    webbrowser.open("http://127.0.0.1:8000")
+
 # ============================================================
 # FastAPI Startup
 # ============================================================
@@ -894,6 +853,13 @@ def startup_event():
     print(
         "Auto-selection worker started."
     )
+    
+    browser_thread = threading.Thread(
+        target=open_browser,
+        daemon=True,
+        name="BrowserLauncher",
+    )
+    browser_thread.start()
 
 # ============================================================
 # Web Routes
@@ -979,3 +945,10 @@ async def select_feed(feed_name: str):
 #
 # py -3.11 -m uvicorn main:app --reload
 # ============================================================
+
+if __name__ == "__main__":
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=8000,
+    )
