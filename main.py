@@ -1,5 +1,6 @@
 import threading
 import time
+import json
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -9,9 +10,7 @@ import yt_dlp
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from huggingface_hub import hf_hub_download
 from ultralytics import YOLO
-
 
 # ============================================================
 # Configuration
@@ -29,7 +28,6 @@ OUTPUT_DIR = Path("detections")
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 AUTO_SWITCH_MARGIN = 0.05
-
 
 # ============================================================
 # Feed
@@ -104,27 +102,32 @@ class Feed:
 # Feeds
 # ============================================================
 
-FEEDS = [
-    Feed(
-        name="Seattle Aquarium",
-        youtube_url="https://www.youtube.com/watch?v=NqOmHpwMUxs",
-    ),
+FEEDS_CONFIG = Path("config/feeds.json")
 
-    Feed(
-        name="Monterey Bay Aquarium",
-        youtube_url="https://www.youtube.com/watch?v=abbR-Ttd-cA",
-    ),
-    
-    Feed(
-        name="Vancouver Aquarium",
-        youtube_url="https://www.youtube.com/watch?v=9mg9PoFEX2U",
-    ),
-    
-    Feed(
-        name="Vancouver Aquarium 2",
-        youtube_url="https://www.youtube.com/watch?v=_KXHUb0wFRE"
-    )
-]
+def load_feeds():
+    """Load Feed objects from config/feeds.json."""
+
+    with open(
+        FEEDS_CONFIG,
+        "r",
+        encoding="utf-8",
+    ) as file:
+
+        feed_data = json.load(file)
+
+    return [
+        Feed(
+            name=feed["name"],
+            youtube_url=feed["youtube_url"],
+            video_mode=feed.get(
+                "video_mode",
+                "youtube_live",
+            ),
+        )
+        for feed in feed_data
+    ]
+
+FEEDS = load_feeds()
 
 auto_detection_enabled = True
 
@@ -146,7 +149,6 @@ def get_feed(feed_name):
 
     return None
 
-
 def set_current_feed(feed_name):
     """Manually select the current feed."""
 
@@ -166,7 +168,6 @@ def set_current_feed(feed_name):
     )
 
     return True
-
 
 def get_current_feed():
     """Return the currently selected Feed."""
@@ -318,31 +319,31 @@ templates = Jinja2Templates(
     directory="templates"
 )
 
-
 # ============================================================
 # Thread synchronization
 # ============================================================
 
 state_lock = threading.Lock()
 
-
 # ============================================================
 # Model
 # ============================================================
 
 def load_model():
-    """Download and load the OceanCV sea otter model."""
+    """Load the local OceanCV sea otter model."""
 
     print("Loading sea otter model...")
 
-    model_path = hf_hub_download(
-        repo_id="OceanCV/Southern_Sea_Otter_Tracking",
-        filename="sea_otters.pt",
-    )
+    model_path = Path("models/sea_otters.pt")
+
+    if not model_path.exists():
+        raise FileNotFoundError(
+            f"Model not found: {model_path}"
+        )
 
     print(f"Model: {model_path}")
 
-    model = YOLO(model_path)
+    model = YOLO(str(model_path))
 
     print(
         f"Classes: {model.names}"
@@ -350,6 +351,8 @@ def load_model():
 
     return model
 
+model = None
+model_lock = threading.Lock()
 
 # ============================================================
 # YouTube
@@ -374,6 +377,22 @@ def get_stream_url(youtube_url):
 
     return info["url"]
 
+def get_latest_frame(cap):
+    """
+    Advance through the video stream and return the newest
+    available frame.
+
+    grab() advances the stream without copying the decoded
+    image into Python. retrieve() is only called when we
+    actually need a frame for detection.
+    """
+
+    if not cap.grab():
+        return False, None
+
+    success, frame = cap.retrieve()
+
+    return success, frame
 
 # ============================================================
 # Detection
@@ -433,7 +452,6 @@ def analyze_frame(model, frame):
 
     return detections
 
-
 # ============================================================
 # Drawing
 # ============================================================
@@ -488,7 +506,6 @@ def draw_detections(
         )
 
     return annotated
-
 
 # ============================================================
 # Update Feed State
@@ -549,7 +566,6 @@ def update_feed_detection(
             "NO OTTER DETECTED"
         )
 
-
 # ============================================================
 # Screenshot
 # ============================================================
@@ -595,15 +611,16 @@ def save_detection_image(
         filename
     )
 
-
 # ============================================================
 # Live Feed Worker
 # ============================================================
 
 def run_live_detection(feed):
     """
-    Continuously consume a live YouTube feed,
-    but only run YOLO every CHECK_INTERVAL seconds.
+    Continuously consume a live YouTube feed.
+
+    The stream is kept current, but YOLO only runs once every
+    CHECK_INTERVAL seconds.
     """
 
     print(
@@ -611,13 +628,13 @@ def run_live_detection(feed):
         "Starting..."
     )
 
+    cap = None
+
     try:
 
-        # Each worker gets its own model.
-        # This avoids concurrent inference through
-        # the same model instance.
-
-        model = load_model()
+        # ----------------------------------------------------
+        # Resolve YouTube stream
+        # ----------------------------------------------------
 
         print(
             f"[{feed.name}] "
@@ -632,6 +649,10 @@ def run_live_detection(feed):
             f"[{feed.name}] "
             "Stream URL acquired."
         )
+
+        # ----------------------------------------------------
+        # Open stream
+        # ----------------------------------------------------
 
         cap = cv2.VideoCapture(
             stream_url
@@ -648,21 +669,37 @@ def run_live_detection(feed):
             "Connected."
         )
 
+        # Try to minimize OpenCV's internal frame buffer.
+        # Some backends ignore this setting, so it is not
+        # required for the program to work.
+        cap.set(
+            cv2.CAP_PROP_BUFFERSIZE,
+            1
+        )
+
+        # ----------------------------------------------------
+        # Timing
+        # ----------------------------------------------------
+
+        next_scan_time = time.time()
+
+        # ----------------------------------------------------
+        # Main stream loop
+        # ----------------------------------------------------
+
         while True:
 
             # ----------------------------------------------
-            # Get frame
+            # Advance the stream
             # ----------------------------------------------
 
-            success, frame = (
-                cap.read()
-            )
+            success = cap.grab()
 
             if not success:
 
                 print(
                     f"[{feed.name}] "
-                    "Failed to read frame."
+                    "Failed to advance stream."
                 )
 
                 with state_lock:
@@ -672,10 +709,39 @@ def run_live_detection(feed):
                     )
 
                     feed.error = (
-                        "Failed to read video frame."
+                        "Failed to advance video stream."
                     )
 
                 time.sleep(2)
+
+                continue
+
+            # ----------------------------------------------
+            # Only retrieve a frame when we need one
+            # ----------------------------------------------
+
+            current_time = time.time()
+
+            if current_time < next_scan_time:
+
+                continue
+
+            # ----------------------------------------------
+            # Retrieve the newest frame
+            # ----------------------------------------------
+
+            success, frame = cap.retrieve()
+
+            if not success or frame is None:
+
+                print(
+                    f"[{feed.name}] "
+                    "Failed to retrieve frame."
+                )
+
+                next_scan_time = (
+                    time.time() + 1
+                )
 
                 continue
 
@@ -685,13 +751,15 @@ def run_live_detection(feed):
 
             scan_start = time.time()
 
-            detections = analyze_frame(
-                model,
-                frame,
-            )
+            with model_lock:
+
+                detections = analyze_frame(
+                    model,
+                    frame,
+                )
 
             # ----------------------------------------------
-            # Update Feed object
+            # Update Feed state
             # ----------------------------------------------
 
             with state_lock:
@@ -705,12 +773,17 @@ def run_live_detection(feed):
                     datetime.now().isoformat()
                 )
 
+                feed.error = None
+
             # ----------------------------------------------
             # Save screenshot
             # ----------------------------------------------
 
-            # with state_lock:
+            # Uncomment if you want to save every
+            # detection screenshot again.
 
+            # with state_lock:
+            #
             #     save_detection_image(
             #         feed,
             #         frame,
@@ -726,20 +799,20 @@ def run_live_detection(feed):
                 - scan_start
             )
 
-            sleep_time = max(
-                0,
-                CHECK_INTERVAL
-                - elapsed,
+            next_scan_time = (
+                time.time()
+                + max(
+                    0,
+                    CHECK_INTERVAL
+                    - elapsed,
+                )
             )
 
             with state_lock:
 
                 feed.next_scan = (
-                    time.time()
-                    + sleep_time
+                    next_scan_time
                 )
-
-                feed.error = None
 
             # ----------------------------------------------
             # Logging
@@ -753,10 +826,6 @@ def run_live_detection(feed):
                     f"Best="
                     f"{feed.best_confidence:.1%}"
                 )
-
-            time.sleep(
-                sleep_time
-            )
 
     except Exception as e:
 
@@ -772,11 +841,9 @@ def run_live_detection(feed):
 
     finally:
 
-        try:
-            cap.release()
-        except Exception:
-            pass
+        if cap is not None:
 
+            cap.release()
 
 # ============================================================
 # Start All Feeds
@@ -803,13 +870,16 @@ def start_all_feeds():
             f"{feed.name}"
         )
 
-
 # ============================================================
 # FastAPI Startup
 # ============================================================
 
 @app.on_event("startup")
 def startup_event():
+
+    global model
+
+    model = load_model()
 
     start_all_feeds()
 
@@ -824,7 +894,6 @@ def startup_event():
     print(
         "Auto-selection worker started."
     )
-
 
 # ============================================================
 # Web Routes
@@ -884,7 +953,6 @@ async def set_auto_detection(request: Request):
         "auto_detection": auto_detection_enabled
     }
 
-
 @app.post("/api/select-feed")
 async def select_feed(feed_name: str):
 
@@ -905,7 +973,6 @@ async def select_feed(feed_name: str):
         "success": True,
         "current_feed": feed_name,
     }
-
 
 # ============================================================
 # Run:
