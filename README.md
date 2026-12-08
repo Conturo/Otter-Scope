@@ -61,6 +61,15 @@ Open:
 http://127.0.0.1:8000
 ```
 
+
+OR, to compile as a .exe using PyInstaller:
+
+```powershell
+cd Otter-Scope
+
+py -3.11 -m PyInstaller --clean --onedir --name OtterScope --icon "assets\otterscope_logo.ico" --exclude-module pkg_resources --add-data "models;models" --add-data "templates;templates" --add-data "config\feeds.json;config" main.py
+```
+
 ## Configuration
 
 Detection settings such as scan frequency and confidence thresholds can be adjusted in `main.py`.

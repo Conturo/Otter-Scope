@@ -1,0 +1,6 @@
+fastapi
+uvicorn[standard]
+ultralytics
+opencv-python
+yt-dlp
+jinja2
